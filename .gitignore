@@ -1,0 +1,12 @@
+# SIMP public snapshot v1
+.venv/
+__pycache__/
+*.py[cod]
+state/
+results/
+debug/
+tmp/
+.env*
+*.log
+*.sqlite*
+.pytest_cache/
