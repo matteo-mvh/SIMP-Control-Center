@@ -600,9 +600,9 @@ def periodic_handles(datasets=None):
 
 
 def depth_axes(count):
-    shape={1:(1,1),2:(1,2),4:(2,2)}[count]
+    shape={1:(1,1),2:(1,2),3:(1,3),4:(2,2)}[count]
     # Four-depth 2D layout uses the user's 9×4 inch landscape proportions.
-    size={1:(6,4),2:(9,3.7),4:(9,4)}[count]
+    size={1:(6,4),2:(9,3.7),3:(13,3.8),4:(9,4)}[count]
     fig,axes=plt.subplots(*shape,figsize=size,sharex=True,sharey=True,squeeze=False)
     fig.subplots_adjust(left=.12,right=.75,bottom=.16,top=.92,wspace=.30,hspace=.38)
     return fig,axes
@@ -610,6 +610,9 @@ def depth_axes(count):
 
 def panel_label(data):
     parameter = data.get('panel_parameter', 'H')
+    if parameter == 'response_type':
+        from model.response_type import NAMES
+        return NAMES[int(data['panel_value'])]
     number = format(data.get('panel_value', data['H']), 'g')
     if 'e' in number:
         mantissa, exponent = number.split('e')
@@ -622,11 +625,11 @@ def panel_label(data):
 def plot_seagrass(datasets, axis, folder, with_attractors=False):
     """Keep the original absent-seagrass community strip in both versions."""
     count = len(datasets)
-    nrow, ncol = {1:(1,1), 2:(1,2), 4:(2,2)}[count]
+    nrow, ncol = {1:(1,1), 2:(1,2), 3:(1,3),4:(2,2)}[count]
     height = (7.2 if count < 4 else 11.) if with_attractors else (6.5 if count < 4 else 10.)
     if axis.name == 'N_wc':
         height *= .76
-    fig = plt.figure(figsize=(12, height))
+    fig = plt.figure(figsize=(16 if count == 3 else 12, height))
     outer = fig.add_gridspec(nrow, ncol, left=.08, right=.73, top=.94,
                              bottom=.17 if with_attractors else .14, hspace=.52, wspace=.30)
     for i, data in enumerate(datasets):

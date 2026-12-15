@@ -125,12 +125,17 @@ def compare_axes(ax,v,rr,label):
 
 
 def threshold_plots(folder,v,rows):
+    config_path = Path(folder).parent / 'config.json'
+    analysis = json.loads(config_path.read_text(encoding='utf-8-sig')).get('analysis_id') if config_path.is_file() else None
     plt,label,save=helpers();groups=defaultdict(list)
     for r in rows:groups[r['focal'],r['formulation']].append(r)
     for key in dict.fromkeys(k for k,f in groups):
+        grazing = analysis == 'seagrass_grazing' and key == 'N_wc'
+        compact = analysis == 'seagrass_environment' or grazing
+        threshold_height = 3.2 if compact else 4.4
         forms=[f for k,f in groups if k==key]
         for fi,form in enumerate(forms,1):
-            rr=groups[key,form];dirs=sorted({r['direction'] for r in rr});fig,axs=plt.subplots(1,len(dirs),figsize=(7.1*len(dirs),4.4),squeeze=False,layout='constrained')
+            rr=groups[key,form];dirs=sorted({r['direction'] for r in rr});fig,axs=plt.subplots(1,len(dirs),figsize=(7.1*len(dirs),threshold_height),squeeze=False,layout='constrained')
             for ax,d in zip(axs[0],dirs):
                 both=[]
                 for mi,m in enumerate(METRICS):
@@ -142,11 +147,18 @@ def threshold_plots(folder,v,rows):
                 ax.axhline(a,color='.55',lw=.8,ls=':');ax.axhline(b,color='.55',lw=.8,ls=':',label='Scan limits')
                 if key=='K_z':ax.set_yscale('log')
                 else:ax.set_ylim(a-.04*(b-a),b+.04*(b-a))
-                ax.set_ylabel('Scan-limited critical '+label(key));compare_axes(ax,v,ss,label)
-                if len(dirs)>1:ax.text(.02,.98,'Loss' if d==-1 else 'Gain',transform=ax.transAxes,va='top',fontsize=9)
-                if len(forms)>1:ax.text(.02,.03,form,transform=ax.transAxes,fontsize=8)
+                ax.set_ylabel(('Scan-limited critical\n' if compact else 'Scan-limited critical ')+label(key));compare_axes(ax,v,ss,label)
+                if len(dirs)>1:
+                    direction = 'Loss' if d==-1 else 'Gain'
+                    if grazing:
+                        ax.set_ylabel(direction + '\n' + ax.get_ylabel())
+                    else:
+                        ax.text(.02,.98,direction,transform=ax.transAxes,va='top',fontsize=9)
+                if len(forms)>1 and not grazing:ax.text(.02,.03,form,transform=ax.transAxes,fontsize=8)
                 from matplotlib.patches import Patch
-                handles,labels=ax.get_legend_handles_labels();handles.append(Patch(facecolor='.5',alpha=.16,label='10–90% envelope'));ax.legend(handles=handles,frameon=False,fontsize=9,loc='best')
+                handles,labels=ax.get_legend_handles_labels();handles.append(Patch(facecolor='.5',alpha=.16,label='10-90% envelope'))
+                position = dict(loc='lower center',bbox_to_anchor=(.5,1),ncol=4) if grazing else dict(loc='best')
+                ax.legend(handles=handles,frameon=False,fontsize=9,**position)
             save(fig,folder,'threshold_'+key+(f'_{fi:02d}' if len(forms)>1 else ''))
 
 

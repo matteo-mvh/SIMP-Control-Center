@@ -1,6 +1,4 @@
-"""Offline, sampled 3D phase-space viewer for SIMP 1D continuation results.
-Generate separately from continuation: no changes to numerical results.
-"""
+"""Shared trajectory classification for basin analyses."""
 from __future__ import annotations
 import argparse
 import json
@@ -168,8 +166,20 @@ def classify_seed(item, *, keep_path=True, field=None, solver=None, discover_cyc
     extensions = 0
     y0,k,j = item
     start = area(y0,p.H)
-    z = np.log(y0)
-    field = field or (lambda t,z:growth(z,p))
+    from model.shared_eqn import per_capita
+    from scripts.log_integration import decode
+    active = np.asarray(y0)>0
+    if np.any(np.asarray(y0)<0) or not np.any(active):
+        raise ValueError('Invalid initial biomass')
+    z = np.log(np.asarray(y0)[active])
+    # An absent species stays absent. Use the shared reduced field on faces.
+    interior = bool(active.all())
+    if not interior:
+        field = solver = None
+    elif field is None:
+        field = lambda t,z:growth(z,p)
+    def biomass(log_state):
+        return np.exp(log_state) if interior else decode(log_state,active)
     solver = solver or solve_ivp
     from scripts.log_integration import integrate_segment
     chunks, elapsed, label, reason = [],0.,-1,'integration horizon reached'
@@ -187,7 +197,7 @@ def classify_seed(item, *, keep_path=True, field=None, solver=None, discover_cyc
                 max_days = min(2*max_days,hard_cap)
                 extensions += 1
             dt = min(interval,max_days-elapsed)
-            sol, last_attempts = integrate_segment(p,z,(0.,dt),field=field,solver=solver)
+            sol, last_attempts = integrate_segment(p,z,(0.,dt),field=field,solver=solver,active=active)
             retries += max(0,len(last_attempts)-1)
             if sol is None:
                 reason = 'integration failed or left physical domain'
@@ -195,23 +205,23 @@ def classify_seed(item, *, keep_path=True, field=None, solver=None, discover_cyc
             min_log=np.minimum(min_log,np.min(sol.y,axis=1))
             z = sol.y[:,-1]
             elapsed = min(max_days,elapsed+dt)
-            if keep_path:chunks.append(area(np.exp(sol.sol(np.linspace(0,dt,100))).T,p.H))
+            if keep_path:chunks.append(area(biomass(sol.sol(np.linspace(0,dt,100))).T,p.H))
             found = []
-            tail = area(np.exp(sol.sol(np.linspace(max(0.,dt-min(250.,dt)),dt,8))).T,p.H)
+            tail = area(biomass(sol.sol(np.linspace(max(0.,dt-min(250.,dt)),dt,8))).T,p.H)
             for i,point,scale in eq:
                 err = float(np.max(abs(tail-point)/scale))
                 # Require all terminal samples to remain close, plus a small
                 # vector field at the endpoint; local stability was checked separately.
-                speed = np.max(abs(tail[-1]*growth(z,p))/scale)
+                speed = np.max(abs(tail[-1]*per_capita(biomass(z),p))/scale)
                 if err <= EQ_TOL and speed <= 1e-6:
                     found.append((i,'stable equilibrium: persistent proximity'))
             for i,T,scale,tree in cycles:
                 if dt < 3*T:
                     continue
                 ts = np.linspace(dt-T,dt,65)
-                now = area(np.exp(sol.sol(ts)).T,p.H)
-                old = area(np.exp(sol.sol(ts-T)).T,p.H)
-                older = area(np.exp(sol.sol(ts-2*T)).T,p.H)
+                now = area(biomass(sol.sol(ts)).T,p.H)
+                old = area(biomass(sol.sol(ts-T)).T,p.H)
+                older = area(biomass(sol.sol(ts-2*T)).T,p.H)
                 distance = max(float(tree.query(a/scale)[0].max()) for a in (now,old,older))
                 recurrence = max(float(np.max(abs(now-old)/scale)),float(np.max(abs(old-older)/scale)))
                 amplitude = np.max(np.ptp(now,axis=0)/scale)
@@ -222,16 +232,6 @@ def classify_seed(item, *, keep_path=True, field=None, solver=None, discover_cyc
                 break
             if len(found)>1:
                 reason = 'ambiguous attractor assignment'
-            elif discover_cycles:
-                from scripts.basin_cycle_discovery import pilot_recurrence
-                guess = pilot_recurrence(sol,p)
-                if guess is not None:
-                    if candidate is None or guess['recurrence'] < candidate['recurrence']:
-                        candidate = guess
-                    if guess['converged']:
-                        candidate = guess
-                        reason = 'unverified MSP recurrence candidate'
-                        break
             interval = min(2*interval,max_days)
     except (ValueError, RuntimeError, ArithmeticError, np.linalg.LinAlgError) as exc:
         reason = str(exc)
@@ -241,135 +241,6 @@ def classify_seed(item, *, keep_path=True, field=None, solver=None, discover_cyc
         path = path[indices]
     return dict(initial=rounded(start),s_layer=k,p_layer=j,label=label,reason=reason,
                 days=round(elapsed,2),path=rounded(path),extensions=extensions,
-                retries=retries,last_state_area=area(np.exp(z),p.H).tolist(),
+                retries=retries,last_state_area=area(biomass(z),p.H).tolist(),
                 min_log_biomass=min_log.tolist(),last_attempts=last_attempts,
                 **({'cycle_candidate':candidate if label == -1 else None} if discover_cycles else {}))
-
-
-def choose_frames(axis, locations, events, count):
-    # Use actual completed continuation coordinates, include verified Hopf
-    # points, and prioritize all verified periodic locations. No interpolation.
-    existing = {float(r['u']):r for r in locations if 'u' in r}
-    grid = list(np.linspace(0,1,count))
-    chosen = set(round(float(u),10) for u in grid)
-    if existing:
-        chosen = {min(existing,key=lambda v:abs(v-u)) for u in chosen}
-    chosen.update(u for u,r in existing.items() if r.get('stable_cycle_found'))
-    chosen.update(round(float(e['u']),10) for e in events if e.get('kind')=='hopf'
-                  and e.get('classification_status')=='verified')
-    chosen.update((0.,1.))
-    return sorted(u for u in chosen if 0<=u<=1),existing
-
-
-def build(folder, n=5, frames=21, days=20000., workers=None):
-    if workers is None:
-        from app.core.worker_tuning import load_profile, recommend
-        profile = load_profile()
-        workers = recommend(profile, "phase_space", {"grid": n}, range(1, 9)) if profile else 2
-    from app.core.worker_tuning import effective_workers
-    workers = effective_workers(workers)
-    config = load(folder/'config.json',{})
-    if config.get('analysis_id')!='continuation_1d':
-        raise ValueError('Select a 1D continuation result folder')
-    base, depths, axes, _ = parse_job(config['parameters'],1)
-    axis = axes[0]
-    output = folder/'figures'/'phase_space_3d.html'
-    output.parent.mkdir(exist_ok=True)
-    progress = folder/'phase_space_progress.json'
-    started = time.monotonic()
-    from model.parameter_metadata import parameter_schema
-    data = dict(parameter=axis.name,parameter_unit=parameter_schema()[axis.name]['unit'],units='mmol N m⁻²',depths=[],grid=n,days=days,
-                model='SIMP',eq_tol=EQ_TOL,cycle_tol=CYCLE_TOL)
-    for H in depths:
-        suffix=f'H{H:g}'
-        payload=load(folder/f'periodic_{suffix}.json',{})
-        locations=payload.get('locations',[])
-        import csv
-        eventfile=folder/'figures_revised'/f'bifurcations_{suffix}.csv'
-        if not eventfile.is_file():
-            eventfile=folder/f'bifurcations_{suffix}.csv'
-        events=[]
-        if eventfile.is_file():
-            with eventfile.open(encoding='utf-8-sig',newline='') as f:
-                events=list(csv.DictReader(f))
-        coords, lookup=choose_frames(axis,locations,events,frames)
-        params=[replace(base,H=H,**{axis.name:axis.physical(u)}) for u in coords]
-        equilibria=[solve_equilibria(p) for p in params]
-        # Consistent physical axis scales throughout the slider. Initial S is
-        # sampled to 1.25 times the maximum possible unshaded equilibrium.
-        s_values=[float(e.biomass[1]) for eq in equilibria for e in eq]
-        for p in params:
-            val=seagrass_biomass(0.,0.,p)
-            if math.isfinite(val): s_values.append(val)
-        upper_s=1.25*max([1.,*s_values])
-        item=dict(H=H,frames=[],initial_s_upper=upper_s,bounds=[max(1.,max(p.N_wc for p in params)),upper_s,
-                                       max(1.,max(p.N_wc for p in params))])
-        data['depths'].append(item)
-        previous=None
-        for index,(u,p,eq) in enumerate(zip(coords,params,equilibria)):
-            note=f'H={H:g} m · frame {index+1}/{len(coords)} · {axis.name}={axis.physical(u):.6g}'
-            def report(stage):
-                message=dict(stage=stage,detail=note,elapsed_seconds=round(time.monotonic()-started,1))
-                atomic(progress,json.dumps(message))
-                print(note+' · '+stage,flush=True)
-            report('Preparing attractors')
-            row=lookup.get(u,{})
-            cycle,period=None,None
-            verified_saved=bool(row.get('stable_cycle_found') and row.get('status')=='verified_periodic'
-                                and row.get('stability')=='stable')
-            if verified_saved:
-                try:
-                    seed=recover_cycle(p,row,eq,previous)
-                    if seed is not None:
-                        cycle=orbit_samples(p,seed)
-                        if cycle is not None:
-                            previous,period=seed,float(seed['period'])
-                except (ValueError, RuntimeError, ArithmeticError, KeyError, TypeError, np.linalg.LinAlgError) as exc:
-                    print('Cycle geometry unavailable:', exc, flush=True)
-            targets=make_targets(p,eq,cycle,period)
-            for target in targets:
-                maximum = np.max(target['path'],axis=0) if target['kind']=='cycle' else target['state']
-                item['bounds']=np.maximum(item['bounds'],maximum).tolist()
-            seeds=list(initial_grid(p,upper_s,n))
-            samples=[]
-            report(f'Integrating {len(seeds)} initial conditions')
-            if workers>1 and seeds:
-                with ProcessPoolExecutor(max_workers=min(workers,len(seeds)),initializer=init_worker,
-                                         initargs=(p,targets,days)) as pool:
-                    for sample in pool.map(classify_seed,seeds,chunksize=2):
-                        samples.append(sample)
-                        if len(samples)%20==0: report(f'Basin samples {len(samples)}/{len(seeds)}')
-            else:
-                init_worker(p,targets,days)
-                for seed in seeds:
-                    samples.append(classify_seed(seed))
-                    if len(samples)%20==0: report(f'Basin samples {len(samples)}/{len(seeds)}')
-            # Include actual sampled trajectories in global display bounds.
-            for sample in samples:
-                if sample['path']:
-                    item['bounds']=np.maximum(item['bounds'],np.max(sample['path'],axis=0)).tolist()
-            item['frames'].append(dict(x=float(axis.physical(u)),u=u,N_wc=p.N_wc,
-                targets=targets,samples=samples,cycle_status=('verified geometry' if cycle is not None else
-                    'saved cycle; geometry not recovered' if verified_saved else 'no verified cycle geometry'),
-                events=[e.get('classification') for e in events if abs(float(e['u'])-u)<1e-8]))
-    html=Path(__file__).with_name('phase_space_viewer.html').read_text(encoding='utf-8')
-    atomic(output,html.replace('__SIMP_DATA__',json.dumps(data,separators=(',',':'),allow_nan=False).replace('</','<\\/')))
-    atomic(progress,json.dumps(dict(stage='Completed',detail=str(output),elapsed_seconds=round(time.monotonic()-started,1))))
-    print(output,flush=True)
-    return output
-
-
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('folder',type=Path)
-    parser.add_argument('--grid',type=int,default=5,choices=range(3,13))
-    parser.add_argument('--frames',type=int,default=21,choices=range(5,101))
-    parser.add_argument('--days',type=float,default=20000.)
-    parser.add_argument('--workers',type=int,default=None,choices=range(1,9))
-    args=parser.parse_args()
-    if not 100<=args.days<=1000000: parser.error('--days must be between 100 and 1000000')
-    build(args.folder,args.grid,args.frames,args.days,args.workers)
-
-
-if __name__=='__main__':
-    main()

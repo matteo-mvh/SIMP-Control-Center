@@ -109,21 +109,23 @@ class ParameterInspection(tk.Frame):
         for group, items in GROUPS:
             label(form, group, 11, True).pack(anchor='w', padx=px(10), pady=(px(14), px(4)))
             for name, description, unit in items:
+                if name == 'beta': continue
+                if name == 'gamma': unit = ''
                 row = tk.Frame(form, bg='white'); row.pack(fill='x', padx=px(10), pady=px(4))
                 text = tk.Frame(row, bg='white'); text.pack(side='left', fill='x', expand=True)
-                label(text, f'{name} · {description}', 9).pack(anchor='w')
+                label(text, 'Grazing response' if name == 'gamma' else f'{name} · {description}', 9).pack(anchor='w')
                 label(text, unit, 8, muted=True).pack(anchor='w')
                 var = tk.StringVar(value=saved.get(name, str(defaults[name])))
                 self.variables[name] = var
                 if name in ('gamma', 'beta'):
-                    entry = grazing_choice(row,name,var,self.variables)
+                    beta = tk.StringVar(value=saved.get('beta', str(defaults['beta'])))
+                    self.variables['beta'] = beta
+                    beta.trace_add('write', self.changed)
+                    entry = grazing_choice(row,var,beta)
                 else:
                     entry = ttk.Entry(row, textvariable=var, width=10)
                 entry.pack(side='right', padx=(px(5), 0))
                 var.trace_add('write', self.changed)
-        label(form, 'Grazing pairs: (γ, β) = (0,1), (1,1), (1,2).\n'
-              'Defaults: Settings → Parameter settings (or thesis reference).',
-              9, muted=True, justify='left').pack(anchor='w', padx=px(10), pady=px(12))
         # Hidden legacy keys keep mixed seed/reset handling compatible.
         for name,value in LAYER_DEFAULTS.items():
             self.variables[name]=tk.StringVar(value=str(value))

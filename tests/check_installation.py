@@ -19,7 +19,7 @@ def main():
         from model.shared_eqn import Parameters, solve_equilibria
 
         analyses = discover()
-        if len(analyses) < 14 or len(analyses) != len(list(SCRIPTS.glob("*/analysis.toml"))):
+        if set(analyses) != set(['basin', 'basin_scan', 'continuation_1d', 'continuation_2d', 'seagrass_environment', 'seagrass_grazing', 'seagrass_interactions', 'sensitivity', 'timeseries']) or len(analyses) != len(list(SCRIPTS.glob("*/analysis.toml"))):
             raise RuntimeError(f"Incomplete analysis discovery: {list(analyses)}")
         for analysis in analyses.values():
             runpy.run_path(str(analysis.script), run_name="simp_import_check")

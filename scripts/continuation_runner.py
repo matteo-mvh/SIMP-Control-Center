@@ -6,6 +6,7 @@ All ecological equations originate in model.shared_eqn.
 from __future__ import annotations
 
 from dataclasses import replace
+from model.response_type import comparison_case, comparison_value
 from pathlib import Path
 from collections import Counter
 from contextlib import nullcontext
@@ -1569,12 +1570,15 @@ def _run_depth(p, axes, options, dimensions, folder, report):
 
     depth = p.H
     panel = options.get('panel_parameter', 'H')
-    value = getattr(p, panel)
+    value = comparison_value(p, panel)
     if panel != 'H':
         folder = folder / f'{panel}_{value!r}'
         folder.mkdir(parents=True, exist_ok=True)
         local_options = dict(options, panel_parameter='H', depths=str(depth), depth_count='1')
-        local_options[panel] = value
+        if panel == 'response_type':
+            local_options.update(gamma=p.gamma, beta=p.beta)
+        else:
+            local_options[panel] = value
         write_json(folder/'config.json', dict(analysis_id=f'continuation_{dimensions}d', parameters=local_options))
         parent_report = report
         def report(progress, message):
@@ -2040,7 +2044,7 @@ def _parallel_depths(base, depths, axes, options, dimensions, ctx, workers,):
                         i = next_index
                         next_index += 1
                         progress_queue = mpctx.Queue(maxsize=8)
-                        process = mpctx.Process(target=_child, args=(replace(base, **{options.get('panel_parameter', 'H'): depths[i]}), axes,
+                        process = mpctx.Process(target=_child, args=(comparison_case(base, options.get('panel_parameter', 'H'), depths[i]), axes,
                             options, dimensions, ctx.folder, work, i, progress_queue, stop_event))
                         keys = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',
                                 'BLIS_NUM_THREADS', 'NUMEXPR_NUM_THREADS', 'PYTHONFAULTHANDLER')
@@ -2154,7 +2158,7 @@ def run(values, ctx, dimensions):
             def report(fraction, phase):
                 ctx.checkpoint(5+80*(index+fraction)/len(depths), phase)
             try:
-                datasets.append(_run_depth(replace(base, **{panel: depth}), axes, options,
+                datasets.append(_run_depth(comparison_case(base, panel, depth), axes, options,
                                            dimensions, ctx.folder, report))
             except StopRequested:
                 raise
@@ -2202,7 +2206,7 @@ def run(values, ctx, dimensions):
         from scripts.loop_analysis_runner import continuation_diagnostics
         for i,d in enumerate(datasets):
             value = d.get('panel_value', d['H'])
-            panel_base = replace(base, **{panel: value})
+            panel_base = comparison_case(base, panel, value)
             panel_folder = ctx.folder if panel == 'H' else ctx.folder/f'{panel}_{value!r}'
             nutrient = axes[0].name == 'N_wc'
             start_flux=time.monotonic()

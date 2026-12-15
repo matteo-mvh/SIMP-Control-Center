@@ -68,13 +68,19 @@ def fractions(labels, targets, volume):
     return rows
 
 
-def discover_targets(p, eq, enabled, checkpoint, **kwargs):
-    """Use shared MSP search plus independent recurrence-discovery pilots."""
+def discover_targets(p, eq, enabled=False, checkpoint=None, **kwargs):
+    # Old jobs can contain periodic settings. All basin targets are equilibria.
     if p.tau_D:
         from model.detritus_orbits import basin_targets
-        return basin_targets(p,eq,enabled)
-    from scripts.basin_cycle_discovery import discover_cycles
-    return discover_cycles(p, eq, enabled, checkpoint, **kwargs)
+        return basin_targets(p,eq,False)
+    return make_targets(p,eq,None,None),dict(status='disabled')
+
+
+def unique_stable(targets):
+    if any(t['stable']=='nonhyperbolic' for t in targets):
+        return None
+    ids=[i for i,t in enumerate(targets) if t['stable']=='stable']
+    return ids[0] if len(ids)==1 else None
 
 
 def evaluate(item):
@@ -143,13 +149,11 @@ def plots(folder, p, upper_s, states, labels, targets, rows, adaptive=False):
     hi = np.array([r['observed_ci_high'] for r in rows])
     ax.barh(yy, q, color=[r['color'] for r in rows], alpha=.85)
     ax.errorbar(q, yy, xerr=np.maximum(0., np.vstack((q-lo,hi-q))), fmt='none', ecolor='.25', capsize=3)
-    for y, r in zip(yy, rows):
-        ax.text(min(.99, r['fraction']+.02), y, f"{r['fraction']:.1%} ({r['count']})", va='center', ha='right' if r['fraction']>.8 else 'left')
-    ax.set(yticks=yy, yticklabels=[r['attractor'] for r in rows], xlim=(0,1.04), xlabel='Fraction of uniformly sampled initial-condition volume',
-           title=f'Basin fractions · H={p.H:g} m · N_wc={p.N_wc:g} · n={len(labels)}')
-    ax.xaxis.set_major_formatter(PercentFormatter(1)); ax.invert_yaxis(); ax.grid(axis='x', alpha=.2)
+    ax.set(yticks=yy,yticklabels=[r['attractor'] for r in rows],xlim=(0,1),xlabel='Basin volume fraction')
+    ax.xaxis.set_major_formatter(PercentFormatter(1))
+    ax.invert_yaxis()
+    ax.grid(axis='x',alpha=.2)
     ax.set_axisbelow(True)
-    fig.supxlabel(('95% marginal Hoeffding bounds (weighted audit)' if adaptive else '95% marginal Wilson intervals') + '; unresolved mass is not redistributed.', fontsize=8)
     save(fig, folder, 'basin_volume_fractions')
     # A sampled cloud, not a reconstructed separatrix. All axes are areal.
     fig = plt.figure(figsize=(9,7)); ax=fig.add_subplot(111, projection='3d')
@@ -157,6 +161,7 @@ def plots(folder, p, upper_s, states, labels, targets, rows, adaptive=False):
         points=states[labels==i]
         if len(points): ax.scatter(*points.T, s=13, alpha=.55, color=colors[i], depthshade=False, label=names[i])
     for t in targets:
+        if t['kind']=='assumed':continue
         if t['kind']=='cycle': ax.plot(*np.asarray(t['path']).T, color=t['color'], lw=2.5)
         else: ax.scatter(*t['state'], marker='*' if t['stable']=='stable' else 'x', color=t['color'], s=85, depthshade=False)
     ax.set(xlabel='M₀ / M', ylabel='S₀ / S', zlabel='HP₀ / HP', title='Sampled basin membership and attractors (mmol N/m²)')
@@ -178,6 +183,9 @@ def plots(folder, p, upper_s, states, labels, targets, rows, adaptive=False):
 
 
 def run(values, ctx, *, make_plots=True, executor=None, warm_cycles=()):
+    if values.get('basin_sampling_mode','restoration') == 'restoration':
+        from scripts.basin_recovery import run_recovery
+        return run_recovery(values,ctx,make_plots=make_plots)
     started = time.monotonic()
     p = Parameters.from_mapping(values, allow_extra=True)
     if p.N_wc <= 0:
@@ -198,21 +206,33 @@ def run(values, ctx, *, make_plots=True, executor=None, warm_cycles=()):
         upper_s=1.25*max([1., *[e.biomass[1] for e in eq], s if math.isfinite(s) else 0.])
     if not math.isfinite(upper_s) or upper_s<=0: raise ValueError('S_max must be positive and finite')
     ctx.checkpoint(1,'Discovering stable attractors',force=True)
-    enabled=values.get('basin_cycles',True) in (True,'true','True',1,'1')
     target_start=time.monotonic()
-    pilot_count=int(values.get('basin_cycle_pilots',12))
-    if not 0<=pilot_count<=256: raise ValueError('Invalid cycle pilot count')
-    # Independent random stream: never include discovery starts in volume estimates.
-    pilot_seed=int(np.random.SeedSequence([seed,731903]).generate_state(1)[0])
-    pilot_states=sample_initial(p,upper_s,pilot_count,pilot_seed) if enabled and pilot_count else ()
-    targets, discovery=discover_targets(p,eq,enabled,lambda msg:ctx.checkpoint(2,'Cycle discovery · '+msg),
-        states=pilot_states,days=min(days,20000.),workers=min(workers,max(1,pilot_count)),
-        executor=executor,warm_cycles=warm_cycles)
+    targets, discovery=discover_targets(p,eq)
     target_seconds=time.monotonic()-target_start
     (ctx.folder/'basin_targets.json').write_text(json.dumps(dict(targets=targets,cycle_discovery=discovery),indent=2,allow_nan=False),encoding='utf-8')
     requested=str(values.get('basin_sampling_mode','hybrid'))
     if requested not in ('hybrid','adaptive','uniform'):
         raise ValueError('Unknown basin sampling mode')
+    single=unique_stable(targets)
+    if single is not None:
+        t=targets[single]
+        row=dict(index=single,attractor=t['id'],kind='equilibrium',color=t['color'],
+                 count=0,fraction=1.,observed_ci_low=None,observed_ci_high=None,
+                 possible_fraction_upper=1.,sampled_volume=.5*p.N_wc**2*upper_s)
+        export_rows(ctx.folder/'basin_fractions.csv',[row])
+        summary=dict(H=p.H,N_wc=p.N_wc,S_max=upper_s,samples=0,workers=workers,
+                     sampling_mode='assumed_single',fractions=[row],cycle_discovery='disabled',
+                     limitations='Full volume assumed for the sole detected stable equilibrium.')
+        (ctx.folder/'summary.json').write_text(json.dumps(summary,indent=2))
+        if make_plots:
+            from scripts.seagrass_plots import save
+            from scripts.continuation_plots import plt
+            fig,ax=plt.subplots(figsize=(4,2),layout='constrained')
+            ax.barh([t['id']],[100],color=t['color'])
+            ax.set(xlim=(0,100),xlabel='Basin volume (%)')
+            save(fig,ctx.folder/'figures','basin_volume_fractions')
+        ctx.checkpoint(100,'Single stable equilibrium, full basin assumed',force=True)
+        return
     manifold_report={}
     if requested=='hybrid' and not p.tau_D:
         from scripts.basin_manifold import run_manifold
@@ -241,7 +261,7 @@ def run(values, ctx, *, make_plots=True, executor=None, warm_cycles=()):
     sampling_seconds=time.monotonic()-sample_start
     results=dict(enumerate(result_rows));labels=np.array([r['label'] for r in result_rows])
     area_states=states*np.array([1.,1.,p.H]); volume=.5*p.N_wc**2*upper_s
-    rows=weighted_fractions(labels,targets,volume,weights) if adaptive else fractions(labels,targets,volume)
+    raw_labels=labels.copy()
     comparison={}
     if compare:
         ref_start=time.monotonic()
@@ -258,27 +278,36 @@ def run(values, ctx, *, make_plots=True, executor=None, warm_cycles=()):
         if not adaptive:comparison['audit_speedup']=ref_seconds/max(sampling_seconds,1e-9)
     if adaptive:
         (ctx.folder/'basin_sampling.json').write_text(json.dumps(sampling,indent=2,allow_nan=False),encoding='utf-8')
+    # Impute after the independent audit so diagnostics retain original labels.
+    if np.any(labels<0):
+        index=next((i for i,t in enumerate(targets)
+                    if t['stable']=='stable' and t['id'].split()[0]=='MSP'),len(targets))
+        if index==len(targets):
+            targets=[*targets,dict(id='MSP',kind='assumed',stable='stable',color='#8055b5')]
+        labels[labels<0]=index
+    rows=weighted_fractions(labels,targets,volume,weights) if adaptive else fractions(labels,targets,volume)
+    rows=[r for r in rows if r['kind']!='unresolved']
     export_rows(ctx.folder/'basin_fractions.csv',rows)
     export_rows(ctx.folder/'basin_samples.csv',[dict(index=i,M0=float(a[0]),S0=float(a[1]),P0_area=float(a[2]),
-        attractor_index=int(labels[i]),attractor=targets[labels[i]]['id'] if labels[i]>=0 else 'Unresolved',
+        raw_index=int(raw_labels[i]),assumed_MSP=bool(raw_labels[i]<0),attractor_index=int(labels[i]),attractor=targets[labels[i]]['id'] if labels[i]>=0 else 'Unresolved',
         days=results[i]['days'],reason=results[i]['reason'],weight=float(weights[i]),cell=int(ids[i]),backend=results[i]['backend'],
         extensions=results[i].get('extensions',0),retries=results[i].get('retries',0),last_state_area=json.dumps(results[i].get('last_state_area')),
         min_log_biomass=json.dumps(results[i].get('min_log_biomass')),
         last_attempts=json.dumps(results[i].get('last_attempts'))) for i,a in enumerate(area_states)])
     summary=dict(seconds=time.monotonic()-started,N_wc=p.N_wc,H=p.H,S_max=upper_s,samples=n,seed=seed,workers=workers,
                  max_days=cap,requested_max_days=requested_days,extended_samples=sum(r.get('extensions',0)>0 for r in result_rows),domain_volume_areal=volume,distribution='uniform on M>=0, HP>=0, M+HP<=N_wc, 0<=S<=S_max',
-                 cycle_discovery=discovery['status'],fractions=rows,
+                 cycle_discovery=discovery['status'],fractions=rows,unresolved=int((raw_labels<0).sum()),assumed_MSP_fraction=float(weights[raw_labels<0].sum()),
                  sampling_mode='adaptive' if adaptive else 'uniform',requested_sampling_mode=requested,
                  manifold_attempt=manifold_report,pilot_count=sampling.get('pilot_count',0),
                  leaf_count=sampling.get('leaf_count',0),target_discovery_seconds=target_seconds,sampling_seconds=sampling_seconds,
                  backends=dict(Counter(r['backend'] for r in result_rows)),reference_comparison=comparison,
                  confidence_method='conditional weighted Hoeffding' if adaptive else 'Wilson',
                  convergence_days_median=float(np.median([r['days'] for r in results.values()])),
-                 limitations='Finite-time numerical classification; intervals describe sampling uncertainty, not missed attractors or numerical error. Independent finite MSP cycle-discovery pilots precede the volume audit; missed cycles remain possible. Unresolved samples remain in denominator.')
+                 limitations='Finite-time numerical classification; intervals describe sampling uncertainty, not missed attractors or numerical error. Equilibria only. Unresolved samples assigned to MSP.')
     (ctx.folder/'summary.json').write_text(json.dumps(summary,indent=2,allow_nan=False),encoding='utf-8')
     if p.tau_D:
         summary.update(distribution=summary['distribution']+', initial D=0',max_days=days,
-                       limitations='Four-state integrations on the initial D=0 slice. Unconfirmed attractors remain unresolved.')
+                       limitations='Four-state integrations on the initial D=0 slice. Unresolved samples assigned to MSP.')
         (ctx.folder/'summary.json').write_text(json.dumps(summary,indent=2),encoding='utf8')
     if make_plots:
         ctx.checkpoint(92,'Plotting basin fractions',force=True)

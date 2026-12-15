@@ -42,9 +42,9 @@ class SensitivityForm(tk.Frame):
                 row=tk.Frame(fields,bg='white');row.pack(fill='x',padx=px(10),pady=px(5))
                 # Give the parameter name and units the full row width so that
                 # long descriptions never compete with the range inputs.
-                caption=label(row,f'{key} · {description}',9,justify='left',anchor='w')
+                caption=label(row,'Macroalgal grazing response' if key == 'gamma' else f'{key} · {description}',9,justify='left',anchor='w')
                 caption.pack(fill='x')
-                units=label(row,unit,8,muted=True,justify='left',anchor='w')
+                units=label(row,'' if key == 'gamma' else unit,8,muted=True,justify='left',anchor='w')
                 units.pack(fill='x')
                 def wrap_caption(event,widgets=(caption,units)):
                     for widget in widgets:
@@ -59,7 +59,11 @@ class SensitivityForm(tk.Frame):
                 toggle.pack(side='right',anchor='s',padx=(px(6),0))
                 inputs=tk.Frame(controls,bg='white');inputs.pack(side='left',fill='x',expand=True)
                 self.rows[key]=(included,fixed,low,high,inputs,toggle)
-                self.render(key)
+                if key == 'beta':
+                    row.pack_forget()
+                    self.render('gamma')
+                elif key != 'gamma':
+                    self.render(key)
                 tk.Frame(row,bg=C['line'],height=px(1)).pack(fill='x',pady=(px(5),0))
         label(right,'Run settings',12,True).pack(anchor='w',padx=px(12),pady=px(12))
         # Independently scroll settings at small window heights or high DPI.
@@ -71,7 +75,7 @@ class SensitivityForm(tk.Frame):
             label(tasks,meta['description'],10).pack(anchor='w',padx=px(12),pady=(px(10),px(3)))
             widget=ttk.Combobox(tasks,textvariable=var,values=meta['options'],state='readonly') if 'options' in meta else ttk.Entry(tasks,textvariable=var)
             widget.pack(fill='x',padx=px(12))
-        help_label=label(tasks,'Uniform LHS for continuous mixed-model parameters. gamma and beta are jointly sampled over the three supported response types.\nStarting ranges follow thesis Table 3.4 and environmental controls. H and I_0 are fixed initially; H has an editable thesis range.\n\nBistability means at least two strictly stable equilibria. ΔS is the largest seagrass difference between them (mmol N/m²).\n\nFast / Thorough: reduced mixed-box equilibrium search. Finite discovery is not a completeness certificate.\n\nRun configuration becomes a seed immediately; generated samples are indexed at completion. Figures: PNG + PDF. No stable root is unresolved. Orbits are not searched.',9,muted=True,wraplength=px(300),justify='left',anchor='w')
+        help_label=label(tasks,'Uniform LHS for continuous mixed-model parameters. Response ranges include all types between the selected endpoints.\nStarting ranges follow thesis Table 3.4 and environmental controls. H and I_0 are fixed initially; H has an editable thesis range.\n\nBistability means at least two strictly stable equilibria. ΔS is the largest seagrass difference between them (mmol N/m²).\n\nFast / Thorough: reduced mixed-box equilibrium search. Finite discovery is not a completeness certificate.\n\nRun configuration becomes a seed immediately; generated samples are indexed at completion. Figures: PNG + PDF. No stable root is unresolved. Orbits are not searched.',9,muted=True,wraplength=px(300),justify='left',anchor='w')
         help_label.pack(fill='x',padx=px(12),pady=px(15))
         tasks.bind('<Configure>',lambda e:help_label.configure(wraplength=max(1,e.width-px(24))),add='+')
         from app.core.worker_tuning import bind_defaults
@@ -89,6 +93,11 @@ class SensitivityForm(tk.Frame):
                     low.set(ranges[key][0])
                     high.set(ranges[key][1])
                 self.render(key)
+            self.rows['gamma'][0].set('gamma' in ranges or 'beta' in ranges)
+            for k in ('gamma','beta'):
+                if k not in ranges and self.rows['gamma'][0].get():
+                    for bound in self.rows[k][2:4]: bound.set(self.rows[k][1].get())
+            self.render('gamma')
         bind_creation_estimate(
             self,
             app.repo,
@@ -104,7 +113,11 @@ class SensitivityForm(tk.Frame):
         self.rows[key][0].set(not self.rows[key][0].get());self.render(key)
 
     def render(self,key):
+        if key == 'beta': return
         enabled,fixed,low,high,frame,button=self.rows[key]
+        if key == 'gamma':
+            self.rows['beta'][0].set(enabled.get())
+            partners = self.rows['beta'][2:4] if enabled.get() else self.rows['beta'][1:2]
         for w in frame.winfo_children():w.destroy()
         from app.ui import label,px
         # Flexible fields use all available space, with an explicit range/fixed
@@ -114,7 +127,7 @@ class SensitivityForm(tk.Frame):
         for i,(caption,var) in enumerate(entries):
             frame.columnconfigure(i,weight=1,uniform='sensitivity_inputs')
             label(frame,caption,8,muted=True,anchor='w').grid(row=0,column=i,sticky='ew',padx=(0,px(4)))
-            (grazing_choice(frame,key,var) if key in ("gamma","beta") else ttk.Entry(frame,textvariable=var,width=6)).grid(row=1,column=i,sticky='ew',padx=(0,px(4)))
+            (grazing_choice(frame,var,partners[i]) if key == 'gamma' else ttk.Entry(frame,textvariable=var,width=6)).grid(row=1,column=i,sticky='ew',padx=(0,px(4)))
         button.configure(text='Exclude' if enabled.get() else 'Include')
 
     def reset(self):
@@ -124,6 +137,8 @@ class SensitivityForm(tk.Frame):
         for k,(enabled,fixed,low,high,_,_) in self.rows.items():
             fixed.set(str(defaults[k]));enabled.set(k in ranges)
             a,b=ranges.get(k,suggested_range(k));low.set(str(a));high.set(str(b));self.render(k)
+
+        self.render('gamma')
 
     def save(self,queue):
         from app.core.discovery import validate

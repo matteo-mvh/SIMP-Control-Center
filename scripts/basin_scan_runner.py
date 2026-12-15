@@ -88,7 +88,7 @@ def plot(folder, axis, depths, records, upper_s):
     from model.parameter_metadata import parameter_schema
     unit=parameter_schema()[axis.name]['unit']
     x=np.linspace(axis.low,axis.high,axis.resolution+1)
-    rows,cols=(2,2) if len(depths)==4 else (1,len(depths))
+    rows,cols=len(depths),1
     categories=[c for c in ORDER if any(r.get(c,0)>0 for r in records if r['status']=='completed')]
     methods=[('manifold','D'),('adaptive','o'),('uniform','s')]
     handles=[Patch(color=COLORS[c],label=c) for c in categories]
@@ -115,23 +115,20 @@ def plot(folder, axis, depths, records, upper_s):
                     for method,marker in methods:
                         ds=[r for r in data if r['method']==method]
                         if ds:ax.scatter([r['x'] for r in ds],[r[c] for r in ds],color=COLORS[c],marker=marker,s=17,zorder=3)
-            if stacked:
-                for method,marker in methods:
-                    xp=[r['x'] for r in data if r['method']==method]
-                    ax.scatter(xp,[-.045]*len(xp),marker=marker,s=16,c='#444444',clip_on=False,zorder=5)
-            ax.set(title=f'H = {H:g} m',xlabel=f'{axis.name} [{unit}]',ylabel='Relative basin volume',
-                   ylim=(-.075 if stacked else -.035,1.035),xlim=(x[0],x[-1]))
-            ax.yaxis.set_major_formatter(PercentFormatter(1));ax.set_yticks(np.linspace(0,1,6));ax.grid(axis='y',alpha=.18);ax.set_axisbelow(True)
-        for ax in axs.flat[len(depths):]:ax.set_visible(False)
-        if handles:fig.legend(handles=handles,loc='lower center',ncol=min(6,len(handles)),frameon=False,fontsize=9)
-        fig.suptitle(f'Relative basin volume across {axis.name} · common S₀ ceiling {upper_s:.3g} mmol N/m²')
-        fig.text(.5,.90,'Linear visual guides between adjacent calculated nodes; gaps denote missing or failed points.',ha='center',fontsize=8)
-        fig.tight_layout(rect=(0,.12,1,.89));save(fig,folder,name)
+            ax.set(ylim=(0,1),xlim=(x[0],x[-1]))
+            ax.yaxis.set_major_formatter(PercentFormatter(1))
+        fig.supxlabel(f'{axis.name} [{unit}]')
+        fig.supylabel('Basin volume fraction')
+        fig.tight_layout()
+        save(fig,folder,name)
 
 
 def replot(folder):
     """Render an existing scan without repeating any basin calculation."""
     folder=Path(folder)
+    if (folder/'basin_structure.csv').exists():
+        from scripts.basin_nitrogen_plots import replot as replot_nitrogen
+        return replot_nitrogen(folder)
     config=json.loads((folder/'config.json').read_text(encoding='utf-8'))
     _,depths,axis=parse_scan(config['parameters'])
     with (folder/'basin_scan.csv').open(encoding='utf-8',newline='') as f:
@@ -149,6 +146,12 @@ def run(values,ctx):
     from contextlib import nullcontext
     from app.core.worker_tuning import effective_workers
     v={k:s['default'] for k,s in job_schema().items()}; v.update(values)
+    if v['basin_sampling_mode']=='nitrogen':
+        from scripts.basin_nitrogen import run_scan
+        return run_scan(v,ctx)
+    if v['basin_sampling_mode']=='restoration':
+        from scripts.basin_recovery import run_recovery
+        return run_recovery(v,ctx,scan=True)
     capacity=max(int(v['basin_samples']),int(v.get('basin_manifold_audit',64)))
     workers=effective_workers(v.get('basin_workers',4),capacity)
     pool=ProcessPoolExecutor(max_workers=workers) if workers>1 else nullcontext(None)
@@ -205,9 +208,9 @@ def _run_scan(values,ctx,executor):
     plot(ctx.folder/'figures',axis,depths,records,upper_s)
     save_json(ctx.folder/'summary.json',dict(seconds=time.monotonic()-started,parameter=axis.name,depths=list(depths),
         interval_count=axis.resolution,points=len(jobs),completed=completed,failed=len(jobs)-completed,S_max=upper_s,
-        methods={m:sum(r['method']==m for r in records) for m in ('manifold','adaptive','uniform')},
+        methods={m:sum(r['method']==m for r in records) for m in ('manifold','adaptive','uniform','assumed_single')},
         sampling_domain='Uniform in feasible M, S, HP; common S ceiling, N_wc-dependent triangle.',
-        limitations='Independent fixed-parameter calculations, not manifold continuation. Fractions aggregated by community; periodic and unresolved separate. Manifold results conditional; audit intervals and refinement differences retained in per-point outputs, no common error measure. Plot uses linear visual interpolation between adjacent completed grid nodes; no additional calculations and no interpolation across failed points.'))
+        limitations='Equilibria only. Single stable targets assumed global. Unresolved samples assigned to MSP. Manifold results conditional; audit intervals and refinement differences retained in per-point outputs, no common error measure. Plot uses linear visual interpolation between adjacent completed grid nodes; no additional calculations and no interpolation across failed points.'))
     ctx.checkpoint(100,'Completed basin-volume scan',force=True)
 
 

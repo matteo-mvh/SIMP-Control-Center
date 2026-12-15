@@ -183,7 +183,7 @@ class Repository:
         effective = dict(original)
         effective.update({key: value for key, value in pars.items() if key != 'seed_id'})
         effective.update(extras)
-        if float(effective.get('n_layers',1))>1 and analysis.id not in ('timeseries','sensitivity','seagrass_environment','seagrass_interactions','seagrass_grazing'):
+        if float(effective.get('n_layers',1))>1 and analysis.id not in ('timeseries','sensitivity','seagrass_environment','seagrass_interactions','seagrass_grazing','seagrass_restoration'):
             raise ValueError('This analysis does not yet support layered SIMP; choose a mixed configuration')
         if 'seed_id' in analysis.parameters:
             effective['seed_id'] = selected_id or ''

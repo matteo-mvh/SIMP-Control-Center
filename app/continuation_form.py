@@ -72,6 +72,7 @@ class ContinuationForm(tk.Frame):
         self.note = tk.StringVar(value='Choose a seed or edit the model. Continuation axes and depth are set on the right.')
         if 'panel_parameter' in spec.parameters:self.note.set('Choose continuation axes and comparison values on the right.')
         if self.is_pelagic_control:self.note.set('Mixed model only, instantaneous recycling. Set grazing range and independent comparison workers on the right.')
+        if self.is_basin_scan:self.note.set('Nitrogen scan: enter comparison values in panel order. Only equilibria are used. Unresolved trajectories count as MSP.')
         if self.is_timeseries:self.note.set('Choose a seed or edit the model. Time, initial biomasses, plots and depths are set on the right.')
         if self.is_equilibrium_grid:self.note.set('Choose a seed or edit model parameters. Set independent grid axes, depths and solver workers on the right.')
         if self.is_loop_analysis:self.note.set('Mixed three-state model only (tau_D = 0). Edit parameters or load a seed; choose nitrogen range on the right.')
@@ -92,10 +93,12 @@ class ContinuationForm(tk.Frame):
         for group, items in GROUPS:
             label(form,group,11,True).pack(anchor='w',padx=px(10),pady=(px(12),px(4)))
             for key, description, unit in items:
+                if key == 'beta': continue
+                if key == 'gamma': description, unit = 'Macroalgal grazing', ''
                 row=tk.Frame(form,bg='white');row.pack(fill='x',padx=px(10),pady=px(4))
                 self.add_input(row,key,width=10).pack(side='right',padx=(px(6),0))
                 caption=tk.Frame(row,bg='white');caption.pack(side='left',fill='x',expand=True)
-                desc_label=label(caption,f'{key} · {description}',9,anchor='w',justify='left',wraplength=px(180))
+                desc_label=label(caption,'Macroalgal grazing response' if key == 'gamma' else f'{key} · {description}',9,anchor='w',justify='left',wraplength=px(180))
                 desc_label.pack(fill='x')
                 unit_label=label(caption,unit,8,muted=True,anchor='w',justify='left',wraplength=px(180))
                 unit_label.pack(fill='x')
@@ -120,9 +123,11 @@ class ContinuationForm(tk.Frame):
             ]
         elif self.is_basin_scan:
             groups = [
+                ('Basin analysis', ('basin_sampling_mode','basin_workers','basin_backend','basin_days','basin_compare_reference')),
+                ('Nitrogen scan comparisons', ('comparison_parameter','comparison_values','map_depth_min','map_depth_max','map_depth_points','critical_steps')),
                 ('Depths and control range', ('depth_count','depths','x_parameter','x_min','x_max','x_resolution')),
-                ('Basin method and integration', ('basin_sampling_mode','basin_workers','basin_backend','basin_days','basin_cycles','basin_compare_reference')),
-                ('Sampling domain and fallback', ('basin_S_max','basin_samples','basin_seed','basin_boundary_budget','basin_boundary_depth')),
+                ('Critical biomass and restoration', ('planting_max','harvest_nitrogen','removal_max','removal_steps','planting_steps')),
+                ('Basin volume sampling', ('basin_S_max','basin_samples','basin_seed','basin_boundary_budget','basin_boundary_depth')),
                 ('Stable-manifold tracing', ('basin_manifold_resolution','basin_manifold_audit')),
             ]
         elif self.is_timeseries:
@@ -150,6 +155,9 @@ class ContinuationForm(tk.Frame):
                 self.controls[key]=tk.StringVar(value=str(spec.parameters[key]['default']))
                 shown.add(key)
 
+        if self.is_basin_scan:
+            button(tasks,'Load grazing comparison example',self.basin_example).pack(anchor='w',padx=px(12),pady=px(6))
+            shown.update(('basin_cycles','basin_cycle_pilots'))
         def add_group(title, keys):
             keys = [key for key in keys if key in spec.parameters
                     and key not in model_keys and key not in shown]
@@ -163,11 +171,22 @@ class ContinuationForm(tk.Frame):
                            CONTINUATION_LABELS.get(key, key.replace('_', ' ').capitalize()))
                 if self.is_pelagic_control:
                     caption = {'comparison_parameter':'Comparison parameter', 'comparison_values':'Comparison values (comma-separated)', 'depth_workers':'Workers (independent comparisons)', 'g_P_min':'Minimum phytoplankton grazing (m³/mmol N/day)', 'g_P_max':'Maximum phytoplankton grazing (m³/mmol N/day)', 'resolution':'Resolution (step limit)'}.get(key, caption)
+                if self.is_basin_scan and key in ('removal_max','planting_max','removal_steps','planting_steps','harvest_nitrogen'):
+                    caption = {'removal_max':'Maximum macroalgae removal (%)','planting_max':'Maximum planting (% of reference)',
+                               'removal_steps':'Removal intervals','planting_steps':'Positive planting levels',
+                               'harvest_nitrogen':'Harvested nitrogen fate'}[key]
+                if self.is_basin_scan:
+                    caption={'comparison_values':'Values in panel order (comma-separated). Response type 0 linear, 1 saturating, 2 sigmoidal.',
+                             'map_depth_min':'Minimum map depth (m)','map_depth_max':'Maximum map depth (m)',
+                             'map_depth_points':'Depth points for critical biomass maps','critical_steps':'Biomass bisection steps',
+                             'depths':'Fraction band depths (m, comma-separated)'}.get(key,caption)
                 if self.is_basin_scan and key=='x_resolution':caption='Control range intervals (intervals + 1 points)'
                 if self.is_equilibrium_grid and key in ('x_resolution','y_resolution'):caption=key[0].upper()+' grid points (including endpoints)'
                 if self.is_loop_analysis and key=='x_resolution':caption='Nitrogen samples (including endpoints)'
                 if 'panel_parameter' in spec.parameters:
                     caption = {'panel_parameter':'Comparison parameter', 'depth_count':'Number of panels', 'depths':'Comparison values (comma-separated)', 'depth_workers':'Workers'}.get(key, caption)
+                if key in ('comparison_values','depths') and ('panel_parameter' in spec.parameters or self.is_pelagic_control):
+                    caption += '\nResponse type: 0 = Linear, 1 = Saturating, 2 = Sigmoidal'
                 caption_label=label(row,caption,9,wraplength=px(250),justify='left',anchor='w')
                 caption_label.pack(fill='x')
                 wrap_labels(row,caption_label)
@@ -210,6 +229,9 @@ class ContinuationForm(tk.Frame):
         # Do not add undeclared options: the job validator must accept every field.
         if not self.is_timeseries:
             add_group('Additional settings', spec.parameters)
+        if self.is_basin_scan:
+            from app.basin_controls import bind_mode
+            bind_mode(self.controls,self.widgets)
         help_text=('MS, S, P creates three figures: M and S together, S alone, P alone.\n'
                    'N is available too. Initial biomasses and all plots use mmol N/m².\n'
                    'The same areal initial biomasses apply at every depth.\n'
@@ -222,7 +244,9 @@ class ContinuationForm(tk.Frame):
         if 'panel_parameter' in spec.parameters:
             help_text = 'Choose a comparison parameter and enter one value per panel. All panels use the same axis ranges.'
         if self.is_basin_scan:
-            help_text = ('1 / 2 / 4 depths use one / two / 2×2 panels. Each control value is independently evaluated. '
+            help_text = ('Nitrogen mode screens equilibria first. Fraction bands stack by comparison value. Critical initial eelgrass maps share a depth and nitrogen grid. Unresolved trajectories count as MSP. '
+                         'Restoration varies macroalgae removal and eelgrass planting (% of a common unshaded reference). '
+                         'Phytoplankton starts at the resident abundance and evolves freely. Volume modes use one / two / 2×2 panels. Each control value is independently evaluated. '
                          'Hybrid tries the stable manifold before adaptive fallback. '
                          'Only aggregate figures are generated. A common S ceiling is used throughout.')
         if self.is_equilibrium_grid:
@@ -276,17 +300,33 @@ class ContinuationForm(tk.Frame):
         meta=self.spec.parameters[key]
         var=tk.StringVar(value=str(meta['default']));self.controls[key]=var
         options=meta.get('options')
-        if key in ('gamma','beta'):
-            self.widgets[key]=grazing_choice(parent,key,var,self.controls)
+        if key in ('panel_parameter', 'comparison_parameter'):
+            options = [k for k in options if k not in ('gamma', 'beta')]
+        if key == 'gamma':
+            self.controls['beta'] = tk.StringVar(value=str(self.spec.parameters['beta']['default']))
+            self.widgets[key] = grazing_choice(parent,var,self.controls['beta'])
             return self.widgets[key]
         widget=(ttk.Combobox(parent,textvariable=var,values=options,state='readonly',width=width)
                 if options else ttk.Entry(parent,textvariable=var,width=width))
         self.widgets[key]=widget
         return widget
 
+    def basin_example(self):
+        # Only edit this form. Keep the current worker allocation.
+        for key,value in dict(basin_sampling_mode='nitrogen',x_parameter='N_wc',
+                              x_min=20,x_max=380,x_resolution=36,depth_count=1,depths='4',
+                              map_depth_min=3.5,map_depth_max=4.5,map_depth_points=21,
+                              comparison_parameter='g_M',comparison_values='0.15, 0.225',
+                              gamma=1,beta=2,m_SM=.0003,basin_samples=64,basin_S_max=0,
+                              critical_steps=7,planting_max=200).items():
+            self.controls[key].set(str(value))
+        self.note.set('Grazing comparison at 4 m. Other model parameters retain their current values.')
+
     def pelagic_comparison_changed(self,*_):
         key=self.controls['comparison_parameter'].get()
-        if key in self.controls and key not in ('g_P','tau_D'):
+        if key == 'response_type':
+            self.controls['comparison_values'].set('0, 1, 2')
+        elif key in self.controls and key not in ('g_P','tau_D'):
             self.controls['comparison_values'].set(self.controls[key].get())
         else:
             self.controls['comparison_values'].set('')
@@ -296,17 +336,25 @@ class ContinuationForm(tk.Frame):
         if self.is_pelagic_control:
             key=self.controls['comparison_parameter'].get()
             for name in asdict(Parameters()):
-                self.widgets[name].configure(state='disabled' if name in ('g_P','tau_D',key) else 'readonly' if name in ('gamma','beta') else 'normal')
+                if name == 'beta': continue
+                self.widgets[name].configure(state='disabled' if name in ('g_P','tau_D',key) or (key == 'response_type' and name == 'gamma') else 'readonly' if name in ('gamma','beta') else 'normal')
             self.widgets['comparison_values'].configure(state='disabled' if key.lower() in ('','none') else 'normal')
             return
         selected={self.controls[k].get() for k in ('x_parameter','y_parameter') if k in self.controls}
         for key in asdict(Parameters()):
+            if key == 'beta': continue
+            if 'panel_parameter' in self.controls and self.controls['panel_parameter'].get() == 'response_type':
+                selected.add('gamma')
             self.widgets[key].configure(state='disabled' if key in selected or key==(self.controls['panel_parameter'].get() if 'panel_parameter' in self.controls else 'H') else
                                         'readonly' if key in ('gamma','beta') else 'normal')
 
     def panel_changed(self,*_):
         panel = self.controls['panel_parameter'].get()
-        self.controls['depths'].set(self.controls[panel].get())
+        if panel == 'response_type':
+            self.controls['depth_count'].set('3')
+            self.controls['depths'].set('0, 1, 2')
+        else:
+            self.controls['depths'].set(self.controls[panel].get())
         self.depth_layout()
         self.update_disabled()
 
@@ -387,7 +435,7 @@ class ContinuationForm(tk.Frame):
             if self.is_pelagic_control:
                 values['g_P']=(float(values['g_P_min'])+float(values['g_P_max']))/2
             else:
-                values[values.get('panel_parameter','H')]=float(values['depths'].split(',')[0])
+                if values.get('panel_parameter') != 'response_type': values[values.get('panel_parameter','H')]=float(values['depths'].split(',')[0])
             values=validate(self.spec,values)
             if self.is_pelagic_control:
                 from model.pelagic_control_config import parse_job as parse_pelagic

@@ -96,8 +96,11 @@ def recommend(profile, analysis, v, allowed):
         workload = 'trajectory'
         if analysis == 'phase_space':
             n = integer('grid'); tasks = n*n*(n+1)//2
+        elif v.get('basin_sampling_mode')=='nitrogen':
+            comparisons=1 if v.get('comparison_parameter')=='None' else max(1,len(str(v.get('comparison_values','')).split(',')))
+            tasks=(integer('x_resolution',20)+1)*comparisons*integer('map_depth_points',9)
         else:
-            tasks = integer('basin_samples')
+            tasks = integer('planting_steps',20) if v.get('basin_sampling_mode')=='restoration' else integer('basin_samples')
             # Adaptive sampling can expose fewer trajectories than the nominal count.
             if v.get('basin_sampling_mode') in ('adaptive', 'hybrid'):
                 tasks = min(tasks, max(16, integer('basin_boundary_budget', 128)))

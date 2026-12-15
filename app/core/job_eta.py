@@ -295,7 +295,7 @@ def estimate_text(parameters, history, analysis):
 
 
 def workload_text(parameters, analysis):
-    if analysis in ('seagrass_environment', 'seagrass_interactions', 'seagrass_grazing'):
+    if analysis in ('seagrass_environment', 'seagrass_interactions', 'seagrass_grazing','seagrass_restoration'):
         try:
             from model.seagrass_config import parse
             *_,total=parse(analysis,parameters)
@@ -338,7 +338,8 @@ def continuation_values(form):
         parameter = values[prefix+'_parameter']
         values[parameter] = (float(values[prefix+'_min']) + float(values[prefix+'_max']))/2
 
-    values[values.get('panel_parameter', 'H')] = float(values['depths'].split(',')[0])
+    if values.get('panel_parameter') != 'response_type':
+        values[values.get('panel_parameter', 'H')] = float(values['depths'].split(',')[0])
     values = validate(form.spec, values)
     if 'panel_parameter' in values:
         from model.continuation_config import parse_job

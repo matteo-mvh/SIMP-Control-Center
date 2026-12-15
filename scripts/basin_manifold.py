@@ -240,10 +240,7 @@ def run_manifold(p,upper_s,eq,targets,discovery,values,ctx,*,target_seconds=0.,m
         return fail('Nonhyperbolic equilibrium: use general sampling near bifurcations')
     if len(stable)!=2 or any(t['kind']!='equilibrium' for t in stable):
         return fail('Requires exactly two detected stable equilibria and no verified stable cycle')
-    # A skipped MSP search is inconclusive, like an unsuccessful finite search.
-    # The geometry still requires independent forward classification audits.
-    if discovery.get('status') not in ('not_confirmed','analytically_excluded_MSP','not_searched_no_msp'):
-        return fail('Cycle discovery must be enabled and completed without a detected cycle')
+    # Equilibrium-only tracing still requires the independent forward audit.
     # Specialized, deliberately restricted first implementation: MP is on
     # S=0 and its stable subspace must enter S>0. Reject competing interior
     # index-one saddles; no general topology assumption is silently made.

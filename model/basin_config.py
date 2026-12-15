@@ -5,8 +5,18 @@ from model.parameter_metadata import parameter_schema
 def job_schema():
     schema = parameter_schema()
     schema.update({
-        'basin_sampling_mode': dict(type='choice', default='hybrid', options=['hybrid','adaptive','uniform'], category='Basin sampling',
-                                    description='Hybrid traces a supported saddle manifold and checks it independently; otherwise adaptive sampling.'),
+        'basin_sampling_mode': dict(type='choice', default='restoration', options=['restoration','hybrid','adaptive','uniform'], category='Basin analysis',
+                                    description='Restoration starts from the resident without eelgrass. Other modes sample the full initial biomass volume.'),
+        'harvest_nitrogen': dict(type='choice', default='export', options=['export','recycle'], category='Restoration',
+                                 description='Export removes harvested nitrogen. Recycle returns it to dissolved nutrients.'),
+        'removal_max': dict(type='float',default=90.,min=1.,max=100.,unit='%',category='Restoration',
+                            description='Maximum fraction of resident macroalgae harvested.'),
+        'removal_steps': dict(type='integer',default=9,min=1,max=100,category='Restoration',
+                              description='Harvest intervals from zero to maximum removal.'),
+        'planting_max': dict(type='float',default=200.,min=1.,max=5000.,unit='%',category='Restoration',
+                             description='Maximum planting as a percentage of the common unshaded eelgrass reference.'),
+        'planting_steps': dict(type='integer',default=20,min=2,max=200,category='Restoration',
+                               description='Equally spaced positive planting levels. Zero planting cannot introduce eelgrass.'),
         'basin_manifold_timeout': dict(type='float', default=600., min=0., category='Manifold tracing', unit='s',
                                        description='Cooperative time budget per manifold attempt; 0 disables. Active audit tasks may finish before fallback.'),
         'basin_manifold_resolution': dict(type='integer', default=12, min=6, max=64, category='Manifold tracing',
@@ -29,8 +39,8 @@ def job_schema():
                            description='Initial integration horizon; unresolved trajectories continue automatically up to 100000 days (or the requested horizon if larger).'),
         'basin_seed': dict(type='integer', default=42, min=0, category='Basin sampling', description='Reproducible random seed.'),
         'basin_workers': dict(type='integer', default=4, min=1, max=32, category='Basin sampling', description='Independent trajectory worker processes.'),
-        'basin_cycle_pilots': dict(type='integer', default=12, min=0, max=256, category='Basin sampling',
+        'basin_cycle_pilots': dict(type='integer', default=0, min=0, max=256, category='Basin sampling',
                                    description='Independent MSP recurrence-discovery starts; excluded from volume estimates. 0 disables extra pilots.'),
-        'basin_cycles': dict(type='boolean', default=True, category='Basin sampling', description='Search for and verify a stable MSP cycle before sampling.'),
+        'basin_cycles': dict(type='boolean', default=False, category='Basin sampling', description='Check for stable MSP cycles on unmatched restoration trajectories or before volume sampling.'),
     })
     return schema

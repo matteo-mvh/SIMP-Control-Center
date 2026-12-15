@@ -240,6 +240,9 @@ def plot_tables(folder,v,aggregate,probrows):
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     folder=Path(folder)/'figures';folder.mkdir(parents=True,exist_ok=True)
+    if len({r['formulation'] for r in probrows}) > 1:
+        from scripts.grazing_comparison import render as compare
+        compare(folder,v,probrows)
     thresholds,curves,maps=defaultdict(list),defaultdict(list),defaultdict(list)
     for r in aggregate:thresholds[r['focal'],r['formulation']].append(r)
     for r in probrows:

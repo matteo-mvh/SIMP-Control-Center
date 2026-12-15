@@ -1,25 +1,34 @@
-"""Named grazing choices backed by the existing numeric job and seed fields."""
+"""Single response selector bound to two existing numeric seed fields."""
 from tkinter import ttk
-
-CHOICES = {'gamma': {0: 'Non-saturating', 1: 'Saturating'},
-           'beta': {1: 'First power', 2: 'Second power'}}
+from model.response_type import NAMES, PAIRS
 
 
-def grazing_choice(parent,key,var,fields=None):
-    choices=CHOICES[key]
-    widget=ttk.Combobox(parent,values=list(choices.values()),state='readonly',width=15)
+def grazing_choice(parent, gamma, beta):
+    widget = ttk.Combobox(parent, values=NAMES, state="readonly", width=13)
+
     def refresh(*_):
-        try: widget.set(choices[float(var.get())])
-        except (ValueError,KeyError): widget.set(var.get())
-    refresh()
-    trace=var.trace_add('write',refresh)
-    widget.bind('<Destroy>',lambda _:var.trace_remove('write',trace))
+        try:
+            widget.current(PAIRS.index((float(gamma.get()), float(beta.get()))))
+        except ValueError:
+            widget.set("Choose response")
+
     def select(_):
-        value=next(k for k,v in choices.items() if v==widget.get())
-        # Fixed parameter forms only support (0,1), (1,1), and (1,2).
-        if fields is not None:
-            if key=='gamma' and value==0: fields['beta'].set(1)
-            if key=='beta' and value==2: fields['gamma'].set(1)
-        var.set(value)
-    widget.bind('<<ComboboxSelected>>',select)
+        g, b = PAIRS[widget.current()]
+        # Keep intermediate states valid for live inspection callbacks.
+        if g:
+            gamma.set(g)
+            beta.set(b)
+        else:
+            beta.set(b)
+            gamma.set(g)
+
+    traces = [(var, var.trace_add("write", refresh)) for var in (gamma, beta)]
+
+    def cleanup(_):
+        for var, trace in traces:
+            var.trace_remove("write", trace)
+
+    refresh()
+    widget.bind("<Destroy>", cleanup)
+    widget.bind("<<ComboboxSelected>>", select)
     return widget

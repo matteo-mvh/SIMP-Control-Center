@@ -157,7 +157,7 @@ def basin_targets(p, eq, enabled):
 
 
 def classify_basin(p, targets, days, state):
-    sample=trajectory(p,np.r_[state,0.],days)
+    sample=trajectory(p,np.r_[state,0.] if len(state)==3 else np.asarray(state),days)
     end=sample(days)
     matches=[]
     for i,target in enumerate(targets):

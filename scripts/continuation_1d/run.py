@@ -9,3 +9,4 @@ from scripts.bifurcation_classification import classified_main
 
 if __name__ == '__main__':
     raise SystemExit(classified_main(1))
+

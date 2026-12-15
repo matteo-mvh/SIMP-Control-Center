@@ -59,6 +59,7 @@ def parameter_page(app):
         for key, (v, lo, hi, use) in rows.items():
             a, b = defaults.reference_range(key)
             v.set(str(refs[key])); lo.set(str(a)); hi.set(str(b)); use.set(False)
+        rows['gamma'][3].set(False)
         status.set('Reference defaults restored in editor. Save to apply.')
     button(toolbar, 'Save defaults', save, primary=True).pack(side='left')
     button(toolbar, 'Reset all', reset).pack(side='left', padx=px(6))
@@ -72,18 +73,27 @@ def parameter_page(app):
     for group, items in GROUPS:
         label(panel, group, 10, True, bg=C['blue2']).grid(row=r, column=0, columnspan=5, sticky='ew', pady=(px(7), px(2)), ipadx=px(4), ipady=px(5)); r += 1
         for key, description, unit in items:
+            if key == 'beta': continue
             a, b = data['ranges'].get(key, defaults.reference_range(key))
             v = tk.StringVar(value=str(data['values'].get(key, refs[key])))
             lo, hi = tk.StringVar(value=str(a)), tk.StringVar(value=str(b))
             use = tk.BooleanVar(value=key in data['ranges'])
             rows[key] = (v, lo, hi, use)
             caption = tk.Frame(panel, bg=C['card']); caption.grid(row=r, column=0, sticky='ew', padx=px(5), pady=px(3))
-            label(caption, key, 10, True).pack(anchor='w')
+            if key == 'gamma':
+                bounds = data['ranges'].get('beta', defaults.reference_range('beta'))
+                beta = [tk.StringVar(value=str(x)) for x in (data['values'].get('beta', refs['beta']), *bounds)]
+                use.set(use.get() or 'beta' in data['ranges'])
+                rows['beta'] = (*beta, use)
+                for bound in beta[1:]:
+                    bound.trace_add('write', lambda *_args, flag=use: flag.set(True))
+                description, unit = 'Macroalgal grazing', 'type'
+            label(caption, 'Response' if key == 'gamma' else key, 10, True).pack(anchor='w')
             desc = label(caption, f'{description} [{unit}]', 8, muted=True, justify='left', anchor='w', wraplength=px(210)); desc.pack(fill='x')
             caption.bind('<Configure>', lambda event, w=desc: w.configure(wraplength=max(1,event.width)))
             for col, var in enumerate((v, lo, hi), 1):
                 if key in defaults.DISCRETE:
-                    w = grazing_choice(panel,key,var)
+                    w = grazing_choice(panel,var,beta[col-1])
                 else: w = ttk.Entry(panel, textvariable=var, width=8)
                 w.grid(row=r, column=col, sticky='ew', padx=px(3), pady=px(3))
             # Editing a bound automatically opts in; the checkbox can opt out again.

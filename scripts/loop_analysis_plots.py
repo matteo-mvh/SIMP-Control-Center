@@ -89,7 +89,7 @@ def scale_if_needed(ax, arrays):
     return False
 
 
-def plot_state(folder, segments, H, lo, hi, state, stability, axis=None):
+def plot_state(folder, segments, H, lo, hi, state, stability, axis=None, response=''):
     from scripts.continuation_plots import save
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
@@ -113,7 +113,7 @@ def plot_state(folder, segments, H, lo, hi, state, stability, axis=None):
     if axis is not None:
         from scripts.continuation_plots import axis_label
         xlabel = axis_label(axis, multiline=True)
-    subtitle = f'H = {H:g} m | {state} | {stability.upper()}'
+    subtitle = (response + ' | ' if response else '') + f'H = {H:g} m | {state} | {stability.upper()}'
     note = f'{sum(map(len,segments))} sampled equilibria | {len(segments)} sampled segment(s)'
     if exchanges:
         note += f' | {exchanges} leading-mode switch(es)'

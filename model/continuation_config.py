@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass, replace
 import math
 
 from model.shared_eqn import Parameters
+from model.response_type import comparison_case, response_pair
 from model.parameter_metadata import (CONTINUATION_PARAMETERS, parameter_schema,)
 from model.periodic_config import standard_periodic_options
 
@@ -13,7 +14,7 @@ def job_schema(dimensions):
     schema.update({
         'depth_count': dict(
             type='choice', default='1',
-            options=['1', '2', '4'],
+            options=['1', '2', '3', '4'],
             description='Depth panels',
         ),
         'depths': dict(
@@ -48,7 +49,7 @@ def job_schema(dimensions):
     })
 
     schema['panel_parameter'] = dict(type='choice', default='H',
-            options=list(parameter_schema()), description='Comparison parameter')
+            options=list(parameter_schema()) + ['response_type'], description='Comparison parameter')
 
     schema['depth_workers'] = dict(type='choice', default='2' if dimensions == 2 else '1',
         options=['1', '2', '4', '6', '8', '12', '16'],
@@ -157,13 +158,18 @@ def parse_job(values, dimensions):
     # Periodic analysis is always enabled.
     v.update(standard_periodic_options())
     depths = tuple(float(x.strip()) for x in str(v['depths']).split(',') if x.strip())
-    if (int(v['depth_count']) not in (1, 2, 4) or len(depths) != int(v['depth_count'])):
-        raise ValueError('Enter one value per panel for the selected 1, 2, or 4 panel layout')
+    if (int(v['depth_count']) not in (1, 2, 3, 4) or len(depths) != int(v['depth_count'])):
+        raise ValueError('Enter one value per panel for the selected 1, 2, 3 or 4 panel layout')
 
     panel = v.get('panel_parameter', 'H')
-    if panel not in parameter_schema() or panel in [v[prefix + '_parameter'] for prefix in ('x', 'y')[:dimensions]]:
+    if (panel != 'response_type' and panel not in parameter_schema()) or panel in [v[prefix + '_parameter'] for prefix in ('x', 'y')[:dimensions]]:
         raise ValueError('Choose a comparison parameter different from the continuation axis')
-    if panel != 'H':
+    if panel == 'response_type':
+        for value in depths:
+            response_pair(value)
+        if len(set(depths)) != len(depths):
+            raise ValueError('Choose distinct response types')
+    elif panel != 'H':
         spec = parameter_schema()[panel]
         if any(not math.isfinite(x) or x < 0 or x > spec.get('max', math.inf)
                for x in depths) or len(set(depths)) != len(depths):
@@ -198,7 +204,10 @@ def parse_job(values, dimensions):
     # Disabled model inputs are replaced by continuation midpoints.
     model = {key: float(v[key]) for key in asdict(Parameters())}
     model.update({axis.name: axis.physical(.5) for axis in axes})
-    model[panel] = depths[0]
+    if panel == 'response_type':
+        model['gamma'], model['beta'] = response_pair(depths[0])
+    else:
+        model[panel] = depths[0]
     if model['H'] <= 0:
         raise ValueError('Water depth must be positive')
     p = Parameters(**model)
@@ -208,7 +217,7 @@ def parse_job(values, dimensions):
     # Reject degenerate reduced-solver endpoints.
     for axis in axes:
         for endpoint, value in ((e, v) for e in (axis.low, axis.high) for v in depths):
-            trial = replace(p, **{axis.name: endpoint, panel: value})
+            trial = replace(comparison_case(p, panel, value), **{axis.name: endpoint})
             if min(trial.k_S, trial.m_S, trial.m_M, trial.m_P,) <= 0:
                 raise ValueError(
                     f'{axis.name}: this range includes a '

@@ -108,6 +108,46 @@ def draw_map(ax,x,y,lo,hi,title):
     return im
 
 
+
+# SIMP compact interaction overview v1
+def render_overview(figures, v, items, suffix=''):
+    """One bistability map per condition, with shared labels and colour scale."""
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import PercentFormatter, MaxNLocator
+    from scripts.seagrass_plots import axis_label
+
+    n = len(items)
+    nc = min(4, n)
+    nr = (n + nc - 1) // nc
+    fig, axs = plt.subplots(nr, nc, figsize=(3.25*nc+1, 2.85*nr+.5),
+                            sharex=True, sharey=True, squeeze=False,
+                            layout='constrained')
+    axis = v['context_axis']
+    # Units appear just once; individual panels carry only the condition value.
+    if any(c is not None for c, _, _, _ in items):
+        fig.suptitle(axis_label(axis), fontsize=12, fontweight='normal')
+    active = []
+    for i, (ax, (c, x, y, a)) in enumerate(zip(axs.flat, items)):
+        title = 'Fixed conditions' if c is None else f'{c:.10g}'
+        im = draw_map(ax, x, y, a[..., 4], a[..., 5], title)
+        ax.set_title(title, fontsize=11, pad=5, fontweight='normal')
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=4))
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
+        ax.tick_params(axis='x', labelbottom=(i+nc >= n))
+        ax.tick_params(axis='y', labelleft=(i % nc == 0))
+        active.append(ax)
+    for ax in list(axs.flat)[n:]:
+        ax.set_visible(False)
+    fig.supxlabel(X_LABEL, fontsize=11)
+    fig.supylabel(Y_LABEL, fontsize=11)
+    fig.colorbar(im, ax=active, format=PercentFormatter(1),
+                 label='Bistability fraction', shrink=.88)
+    name = 'robustness_all_' + ('depths' if axis == 'H' else 'conditions') + suffix
+    save_figure(fig, figures, name)
+    return name
+
+
+
 def render(folder,v,joint=None):
     import matplotlib
     matplotlib.use('Agg')
@@ -134,17 +174,8 @@ def render(folder,v,joint=None):
             axs[0].set_ylabel(Y_LABEL)
             fig.colorbar(im,ax=list(axs),format=PercentFormatter(1),label='Fraction of parameter sets',shrink=.88)
             name='robustness_'+context_tag(v,c)+suffix;save_figure(fig,figures,name);expected.append(name)
-        # Single cross-depth bistability overview, rather than duplicated six-panel figures.
-        n=len(items);nc=min(4,n);nr=(n+nc-1)//nc
-        fig,axs=plt.subplots(nr,nc,figsize=(3.25*nc+1,3.05*nr+.5),sharex=True,sharey=True,squeeze=False,layout='constrained')
-        active=[]
-        for ax,(c,x,y,a) in zip(axs.flat,items):
-            im=draw_map(ax,x,y,a[...,4],a[...,5],context_label(v,c));active.append(ax)
-            ax.set_xlabel(X_LABEL)
-            if len(active)%nc==1 or nc==1:ax.set_ylabel(Y_LABEL)
-        for ax in list(axs.flat)[n:]:ax.set_visible(False)
-        fig.colorbar(im,ax=active,format=PercentFormatter(1),label='Bistability fraction',shrink=.88)
-        name='robustness_all_'+('depths' if v['context_axis']=='H' else 'conditions')+suffix;save_figure(fig,figures,name);expected.append(name)
+        n = len(items)
+        expected.append(render_overview(figures, v, items, suffix))
         # Use the exact top row of each existing map. No adaptive scans or re-solving.
         ymax=max(y[-1] for c,x,y,a in items)
         if any(not np.isclose(y[-1],ymax,rtol=1e-12,atol=0) for c,x,y,a in items):

@@ -47,7 +47,7 @@ def evaluate_task(index,task):
     def at(x):
         x=float(x)
         if x not in cache:
-            hints=[]; cache[x]=evaluate({**base,key:x},mode,minimum,seed_sink=hints)
+            hints=[]; cache[x]=evaluate({**base,key:x},mode,minimum,seed_sink=hints,restoration=task.get('restoration',False))
             seeds[x]=hints
         return cache[x]
     def midpoint(lo,hi):return float(np.sqrt(lo*hi)) if key=='K_z' else (lo+hi)/2
@@ -158,7 +158,11 @@ def evaluate_task(index,task):
                                     for x in xs for m in ('invasion','persistence')):
         fallback+=1;coarse=[{**at(x),'point_source':'equilibrium'} for x in xs]
         summaries={m:transition_summary(xs,coarse,m,refine) for m in ('invasion','persistence')}
-    return index,{},'ok',None,None,0,0,{'coarse':coarse,'thresholds':summaries if is_curve else {},'solves':len(cache),
+    relative = []
+    if task.get('restoration') and key in DIRECTION:
+        from model.restoration import relative_points
+        relative = relative_points(summaries, DIRECTION[key], at)
+    return index,{},'ok',None,None,0,0,{'relative':relative,'coarse':coarse,'thresholds':summaries if is_curve else {},'solves':len(cache),
         'direct_invasion_brackets':direct,'direct_persistence_brackets':persist_direct,'invasion_fallbacks':fallback,
         'invasion_event_calls':event_calls,'reconstructed_points':sum(m['point_source']=='event_interval' for m in coarse)},''
 
@@ -205,7 +209,8 @@ def run(kind,values,ctx):
             for c in ([None] if key==v['context_axis'] else contexts):
                 for form in forms:
                     groups.append(dict(kind='curve',key=key,context=c,form=form,xs=axis_values(key,ends,v['scan_points']).tolist()))
-    if needs_nitrogen_reference(axes,v['context_axis'],contexts,v):
+    restoration = kind == 'seagrass_restoration'
+    if not restoration and needs_nitrogen_reference(axes,v['context_axis'],contexts,v):
         for form in forms:
             groups.append(dict(kind='reference',key='N_wc',context=None,form=form,xs=axis_values('N_wc',axes['N_wc'],v['scan_points']).tolist()))
     if v['robustness_map']:
@@ -213,6 +218,10 @@ def run(kind,values,ctx):
             groups.append(dict(kind='map',key=v['map_x'],ykey=v['map_y'],context=c,form=forms[0],xs=axis_values(v['map_x'],axes[v['map_x']],v['map_points']).tolist(),ys=axis_values(v['map_y'],axes[v['map_y']],v['map_slices']).tolist()))
     for g in groups:
         shape=(n,len(g['xs'])) if g['kind']!='map' else (n,len(g['ys']),len(g['xs']))
+        if restoration:
+            g['stable_S'] = np.full((n,len(g['xs'])),np.nan)
+            g['barriers'] = np.full((n, len(g['xs']), 2), np.nan)
+            g['relative'] = np.full((n, 9, 2), np.nan)
         g['results']=np.full((*shape,2),np.nan);g['thresholds']=[None]*n if g['kind']=='curve' else None
     taskspec=[]
     for gi,g in enumerate(groups):
@@ -223,10 +232,13 @@ def run(kind,values,ctx):
         if g['context'] is not None:b[v['context_axis']]=g['context']
         b.update(FORMULATIONS.get(g['form'],{}))
         if j is not None:b[g['ykey']]=g['ys'][j]
-        return dict(base=b,key=g['key'],xs=g['xs'],mode=v['accuracy'],minimum=v['min_seagrass'],refine=v['refine_steps'],kind=g['kind'],threshold_method=v['threshold_method'],pilot_points=v['pilot_points'])
-    done=0;solves=0;errors=0; direct_brackets=0; persistence_brackets=0; invasion_fallbacks=0; event_calls=0; reconstructed=0; batch_size=1 if v['n_layers']>1 else 2
+        return dict(restoration=restoration,base=b,key=g['key'],xs=g['xs'],mode=v['accuracy'],minimum=v['min_seagrass'],refine=v['refine_steps'],kind=g['kind'],threshold_method=v['threshold_method'],pilot_points=v['pilot_points'])
+    done=0;solves=0;errors=0; direct_brackets=0; persistence_brackets=0; invasion_fallbacks=0; event_calls=0; reconstructed=0; batch_size=1 if restoration or v['n_layers']>1 else 2
     workers=effective_workers(v['workers'],max(1,(len(taskspec)+batch_size-1)//batch_size))
     raw_fields=['group','sample','kind','focal','context_axis','context','formulation','x','y_axis','y','invasion','persistence','lambda_min','lambda_max','resident_count','residents','mixed_residents','marginal_resident','max_S','certification_incomplete','error','point_source']
+    if restoration:
+        raw_fields.extend(['restoration_status','S_crit','R_S','saddle_community','x_rel'])
+        statuses = Counter()
     def checkpoint():ctx.checkpoint(85*done/len(taskspec),f'Threshold profiles {done:,}/{len(taskspec):,} · {solves:,} full solves · {event_calls:,} event calls · {reconstructed:,} inferred points · {workers} workers')
     with (folder/'point_metrics.csv').open('w',newline='',encoding='utf-8') as pf,(folder/'threshold_brackets.csv').open('w',newline='',encoding='utf-8') as tf:
         pw=csv.DictWriter(pf,fieldnames=raw_fields);pw.writeheader();tw=csv.DictWriter(tf,fieldnames=['group','sample','focal','context','formulation','metric','status','first','last','transitions']);tw.writeheader()
@@ -238,9 +250,22 @@ def run(kind,values,ctx):
                 for k,m in enumerate(payload['coarse']):
                     errors+=bool(m.get('error'))
                     arr=[np.nan if m.get(x) is None else m[x] for x in ('invasion','persistence')]
+                    if restoration:
+                        statuses[m.get('restoration_status','error')] += 1
+                        g['stable_S'][i,k] = m.get('max_S')
+                        if m.get('restoration_status')=='saddle_proxy':
+                            g['barriers'][i,k] = [m['S_crit'],m['R_S']]
                     if j is None:g['results'][i,k]=arr
                     else:g['results'][i,j,k]=arr
                     pw.writerow(dict(group=gi,sample=i,kind=g['kind'],focal=g['key'],context_axis=v['context_axis'],context=g['context'],formulation=g['form'],x=g['xs'][k],y_axis=g.get('ykey',''),y='' if j is None else g['ys'][j],**m))
+                for k, fraction, x, m in payload.get('relative', []):
+                    errors += bool(m.get('error'))
+                    if m.get('restoration_status') == 'saddle_proxy':
+                        g['relative'][i,k] = [m['S_crit'], m['R_S']]
+                    pw.writerow(dict(group=gi,sample=i,kind='relative',focal=g['key'],
+                                     context_axis=v['context_axis'],context=g['context'],
+                                     formulation=g['form'],x=x,x_rel=fraction,
+                                     point_source='equilibrium',**m))
                 if g['kind']=='curve':
                     g['thresholds'][i]=payload['thresholds']
                     for metric,s in payload['thresholds'].items():tw.writerow(dict(group=gi,sample=i,focal=g['key'],context=g['context'],formulation=g['form'],metric=metric,**{**s,'transitions':json.dumps(s['transitions'])}))
@@ -251,10 +276,23 @@ def run(kind,values,ctx):
             for batch in batches:checkpoint();record(evaluate_batch(batch,grid))
         else:run_parallel(batches,grid,workers,record,checkpoint)
     if done!=len(taskspec):raise RuntimeError('Incomplete seagrass analysis')
-    ctx.checkpoint(85,'Plotting recovery and persistence',force=True)
-    from scripts.seagrass_plots import render
-    render(folder,kind,v,groups)
-    from scripts.seagrass_paired import render as render_paired
-    render_paired(folder,v)
+    ctx.checkpoint(85,'Plotting restoration regimes' if restoration else 'Plotting recovery and persistence',force=True)
+    if restoration:
+        from scripts.seagrass_restoration.analysis import render
+        render(folder,v,groups)
+    else:
+        from scripts.seagrass_plots import render
+        render(folder,kind,v,groups)
+        from scripts.seagrass_paired import render as render_paired
+        render_paired(folder,v)
     summary=dict(analysis=kind,background_samples=n,coarse_solves=estimate,actual_solves=solves,threshold_method=v['threshold_method'],pilot_points=v['pilot_points'],map_slices=v['map_slices'],threshold_profiles=len(taskspec),reconstructed_points=reconstructed,direct_persistence_brackets=persistence_brackets,direct_invasion_brackets=direct_brackets,invasion_fallbacks=invasion_fallbacks,invasion_event_calls=event_calls,point_errors=errors,workers=workers,solver_mode=v['accuracy'],focal_axes=axes,context_axis=v['context_axis'],context_values=contexts,formulations=forms,min_seagrass=v['min_seagrass'],compute_seconds=time.monotonic()-start,limitations='Equilibrium-only. Invasion requires all detected stable S-free residents to permit invasion; conflicting or marginal resident cases are unresolved. Persistence means detected stable S-containing equilibrium above minimum. Probability bounds reflect unresolved cases, not undetected roots or empirical probability. Legacy threshold tables are conditional; censored threshold and width tables cover all samples under the indicated single-transition direction assumption. Scan-limited figures do not estimate thresholds outside the scan. Event-guided profiles use sparse equilibrium pilots, local invasion/persistence events and validated brackets; point_source=event_interval denotes inferred Boolean outcomes, not solved biomass or eigenvalues. Legacy bistability_detected includes inferred and direct outcomes; bistability_inferred and bistability_direct split them explicitly. Ambiguous profiles fall back to the full plotting grid. Certified/Full scan uses pointwise discovery. Sparse pilots and local events can miss disconnected or narrow branches; probability bounds do not include this structural discovery uncertainty. No periodic attractors or basin probabilities.')
+    if restoration:
+        summary.update(grid_status_counts=dict(statuses),
+            relative_profiles=sum(int(np.isfinite(g['relative'][:,:,1]).any(axis=1).sum()) for g in groups),
+            barrier_statistics='Conditional on a resolved saddle. Invasible zeros remain in point_metrics.csv only.',
+            limitations=(
+            'Equilibrium proxy only. An intermediate index-one saddle does not prove basin '
+            'connectivity or minimum planting biomass. Zero denotes invasion with persistence. '
+            'Relative profiles condition on two separated single transitions and resolved saddles. '
+            'Finite grids can miss narrow branches. Periodic attractors are excluded.'))
     (folder/'summary.json').write_text(json.dumps(summary,indent=2),encoding='utf-8');ctx.checkpoint(100,'Recovery and persistence completed',force=True)

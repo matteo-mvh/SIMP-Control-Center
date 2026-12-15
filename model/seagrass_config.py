@@ -4,7 +4,7 @@ from dataclasses import asdict
 from model.shared_eqn import Parameters
 from model.sensitivity_config import job_schema as sensitivity_schema, parse_job as parse_sensitivity, suggested_range
 
-IDS=('seagrass_environment','seagrass_interactions','seagrass_grazing')
+IDS=('seagrass_environment','seagrass_interactions','seagrass_grazing','seagrass_restoration')
 ENV=('N_wc','kw','H','I_0','tau_D')
 INTER=('g_M','m_SM','k_M','k_P','g_P','k_S','K_G_S','k_D')
 FORMULATIONS={f'Quadratic P / {m} M':dict(gamma=g,beta=b)
@@ -81,7 +81,7 @@ def job_schema(kind):
              context_values=dict(type='string',default='2, 4, 6, 8',description='Fixed comparison values (generated from min/max/step)'),
              threshold_method=dict(type='choice',default='Event guided',options=['Event guided','Full scan'],description='Threshold discovery (event guided uses sparse pilots; full scan evaluates every point)'),
              pilot_points=dict(type='integer',default=5,min=3,max=31,description='Initial equilibrium checks per profile (event guided)'),
-             scan_points=dict(type='integer',default=17 if kind=='seagrass_grazing' else 25,min=3,max=301,description='Plot resolution / fallback scan points'),
+             scan_points=dict(type='integer',default=17 if kind in ('seagrass_grazing','seagrass_restoration') else 25,min=3,max=301,description='Plot resolution / fallback scan points'),
              refine_steps=dict(type='integer',default=5,min=0,max=14,description='Boundary bisection steps'),
              min_seagrass=dict(type='float',default=1e-6,min=0,description='Minimum persistent S biomass (mmol N/m²)'),
              probability_curves=dict(type='boolean',default=True,description='Probability curves'),
@@ -91,6 +91,11 @@ def job_schema(kind):
              map_points=dict(type='integer',default=13,min=3,max=101,description='Map horizontal plot points'),
              map_slices=dict(type='integer',default=5,min=3,max=101,description='Map vertical threshold slices (each is a solver profile)'),
              formulations=dict(type='string',default=json.dumps(list(FORMULATIONS)),description='Included grazing formulations'))
+    if kind=='seagrass_restoration':
+        s['formulations']['default']='[]'
+        s['threshold_method']['default']='Full scan'
+        s['scan_points']['default']=41
+        s['refine_steps']['default']=8
     return s
 
 def needs_nitrogen_reference(axes,context,contexts,base):
@@ -142,13 +147,16 @@ def parse(kind,values):
     if not isinstance(r,dict):raise ValueError('Background ranges must be a mapping')
     forbidden=sorted(set(r)&set(ENV))
     if forbidden:raise ValueError('Environmental variables cannot be background sampled: '+', '.join(forbidden)+'. Use fixed values, threshold sweeps or comparisons instead.')
-    forms=json.loads(v['formulations']) if kind=='seagrass_grazing' else ['Current formulation']
-    if kind=='seagrass_grazing' and isinstance(forms,list) and all(isinstance(f,str) for f in forms):
+    forms=json.loads(v['formulations']) if kind in ('seagrass_grazing','seagrass_restoration') else ['Current formulation']
+    if kind=='seagrass_restoration' and forms==[]:
+        forms=[name for name,pair in FORMULATIONS.items()
+               if (base.gamma,base.beta)==(pair['gamma'],pair['beta'])]
+    if kind in ('seagrass_grazing','seagrass_restoration') and isinstance(forms,list) and all(isinstance(f,str) for f in forms):
         forms=list(dict.fromkeys(f.replace('Linear P / ', 'Quadratic P / ') for f in forms))
-    if not isinstance(forms,list) or not forms or len(forms)!=len(set(forms)) or (kind=='seagrass_grazing' and any(f not in FORMULATIONS for f in forms)):raise ValueError('Select valid grazing formulations')
+    if not isinstance(forms,list) or not forms or len(forms)!=len(set(forms)) or (kind in ('seagrass_grazing','seagrass_restoration') and any(f not in FORMULATIONS for f in forms)):raise ValueError('Select valid grazing formulations')
     # Build one matched LHS for all selected runs. Focal/conditioning values
     # override that column only in the particular experiment where controlled.
-    if kind=='seagrass_grazing':r={k:a for k,a in r.items() if k not in ('gamma','beta')}
+    if kind in ('seagrass_grazing','seagrass_restoration'):r={k:a for k,a in r.items() if k not in ('gamma','beta')}
     validation={**v,'ranges':json.dumps(r)}
     p,r,validated=parse_sensitivity(validation)
     v.update(n_layers=validated['n_layers'],K_z=validated['K_z'])
@@ -161,10 +169,13 @@ def parse(kind,values):
     v['min_seagrass']=float(v['min_seagrass'])
     if not math.isfinite(v['min_seagrass']) or v['min_seagrass']<0:raise ValueError('Invalid minimum seagrass biomass')
     if v['threshold_method'] not in ('Event guided','Full scan') or not 3<=v['pilot_points']<=31 or not 3<=v['map_slices']<=101:raise ValueError('Invalid threshold discovery settings')
-    if mode=='Certified':v['threshold_method']='Full scan'
+    if mode=='Certified' or kind=='seagrass_restoration':v['threshold_method']='Full scan'
     # Old seeds retain their original x resolution; use at most map_points y slices.
     v['map_slices']=min(v['map_slices'],v['map_points'])
-    curves=0 if kind=='seagrass_interactions' else v['sample_count']*len(forms)*(sum(1 if k==context else len(contexts) for k in axes)+int(needs_nitrogen_reference(axes,context,contexts,v)))
+    # A fixed restoration case has no random dimensions. Solve it once.
+    if kind=='seagrass_restoration' and not r:
+        v['sample_count']=1
+    curves=0 if kind=='seagrass_interactions' else v['sample_count']*len(forms)*(sum(1 if k==context else len(contexts) for k in axes)+int(kind!="seagrass_restoration" and needs_nitrogen_reference(axes,context,contexts,v)))
     maps=v['sample_count']*len(contexts)*v['map_slices'] if v['robustness_map'] else 0
     pilot=v['pilot_points'] if v['threshold_method']=='Event guided' else 10**9
     total=curves*min(pilot,v['scan_points'])+maps*min(pilot,v['map_points'])

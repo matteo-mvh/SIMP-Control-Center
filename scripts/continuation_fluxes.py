@@ -113,7 +113,7 @@ def panel_spec(i,j):
         if not (k=='atten_macro' and i==2 or k=='atten_seagrass' and i!=1)]
 
 
-def diagnostic_figure(paths,cycle_rows,community,H,axis,folder):
+def diagnostic_figure(paths,cycle_rows,community,H,axis,folder,response=""):
     from scripts.continuation_plots import plt,save,axis_label,segments,STYLES
     from matplotlib.lines import Line2D
     periodic=cycle_rows is not None
@@ -153,7 +153,7 @@ def diagnostic_figure(paths,cycle_rows,community,H,axis,folder):
             if j==3:ax.set_ylim(bottom=0)
             ax.legend(handles=[Line2D([],[],color=color,lw=1.5,label=label) for _,label,color in spec],
                       loc='best',fontsize=7,frameon=False)
-    fig.suptitle(f'SIMP flux diagnostics · {"Verified MSP cycles" if periodic else community+" equilibria"} · H = {H:g} m')
+    fig.suptitle(f'{response}SIMP flux diagnostics · {"Verified MSP cycles" if periodic else community+" equilibria"} · H = {H:g} m')
     if periodic:
         fig.supxlabel('Dots: period means; vertical ranges: sampled minima and maxima. Independent verified locations only.',fontsize=8)
     else:
@@ -166,6 +166,8 @@ def diagnostic_figure(paths,cycle_rows,community,H,axis,folder):
 
 
 def write_diagnostics(data,base,axis,folder,checkpoint=lambda _:None, *, render=True):
+    from scripts.continuation_plots import panel_label
+    response = panel_label(data) + ' | ' if data.get('panel_parameter') == 'response_type' else ''
     H=float(data['H']);folder=Path(folder);figures=folder/'figures'
     paths=equilibrium_diagnostics(data,base,axis)
     rows=[r for path in paths for r in path]
@@ -181,10 +183,10 @@ def write_diagnostics(data,base,axis,folder,checkpoint=lambda _:None, *, render=
     with plt.rc_context({'pdf.fonttype':42,'ps.fonttype':42,'font.size':9}):
         for c in (dict.fromkeys(path[0]['community'] for path in paths) if render else ()):
             checkpoint(f'H={H:g} m · Flux diagnostics · {c}')
-            names.append(diagnostic_figure([path for path in paths if path[0]['community']==c],None,c,H,axis,figures))
+            names.append(diagnostic_figure([path for path in paths if path[0]['community']==c],None,c,H,axis,figures,response))
         if cycles and render:
             checkpoint(f'H={H:g} m · Periodic flux diagnostics')
-            names.append(diagnostic_figure([],cycles,'MSP',H,axis,figures))
+            names.append(diagnostic_figure([],cycles,'MSP',H,axis,figures,response))
     return dict(equilibrium_rows=len(rows),cycle_rows=len(cycles),missing_cycle_flux_locations=missing,
                 figures=names,flux_basis='areal, signed losses; P multiplied by H',
                 cycle_summary='trapezoidal mean and sampled extrema; no additional integration')

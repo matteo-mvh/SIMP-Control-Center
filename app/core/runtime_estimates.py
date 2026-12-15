@@ -121,7 +121,7 @@ def workload(parameters, analysis):
     def n(key, default):
         return max(1., number(parameters.get(key), default))
 
-    if analysis in ('seagrass_environment', 'seagrass_interactions', 'seagrass_grazing'):
+    if analysis in ('seagrass_environment', 'seagrass_interactions', 'seagrass_grazing','seagrass_restoration'):
         try:
             from model.seagrass_config import parse
             *_,total=parse(analysis,parameters)
